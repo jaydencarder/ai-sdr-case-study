@@ -1,0 +1,20 @@
+{
+  "name": "research-service",
+  "version": "0.6.0",
+  "description": "Auxo SDR v2 research brief service. Path A targets machine_shop / ae_firm / logistics_3pl / equipment_rental via single Haiku call over multi-page scraped content. Path B (legacy) retains parent agent + news/hiring subagents. v0.6 adds telemetry, Apollo-only fallback, confidence scoring, and a 30-day domain cache.",
+  "main": "index.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "node index.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.2.97",
+    "express": "5.2.1",
+    "dotenv": "^16.4.5",
+    "zod": "4.3.6"
+  }
+}
