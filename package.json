@@ -1,0 +1,9 @@
+{
+  "name": "ai-sdr-case-study",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Engineering case study for an AI SDR system. Root test command runs the test suites in the nested service packages.",
+  "scripts": {
+    "test": "node --test"
+  }
+}
