@@ -27,6 +27,31 @@ function crawlOk(html) {
   return jsonResponse(200, { results: [{ success: true, html }] });
 }
 
+// A non-sparse home page carrying exactly one internal /about link, plus a
+// substantial about page. Used to drive the DIRECT fetcher through the
+// production aggregatePages -> fetchPage -> (crawl miss) -> fetchPageDirect
+// path so its 5xx-retry / 4xx-permanent / 3-attempt-cap classification is
+// actually exercised (not just the Crawl4AI fetcher's).
+function homePageWithAboutLink() {
+  return (
+    "<html><head><title>Acme Co</title></head><body>" +
+    '<nav><a href="/about">About us</a></nav>' +
+    "<p>" +
+    "Acme builds widgets for industrial clients. ".repeat(40) +
+    "</p>" +
+    "</body></html>"
+  );
+}
+function aboutPageBody() {
+  return (
+    "<html><body><h1>About Acme</h1>" +
+    "<p>" +
+    "We are a family owned machine shop since 1985. ".repeat(20) +
+    "</p>" +
+    "</body></html>"
+  );
+}
+
 function withFetch(impl, fn) {
   global.fetch = impl;
   return Promise.resolve()
@@ -116,20 +141,8 @@ test("fetchPageWithCrawl4AI: gives up after max attempts (capped at 3) on persis
 });
 
 test("aggregatePages: fetchPage Crawl4AI->direct fallback still works", async () => {
-  // A non-sparse home page with one internal /about link.
-  const homeHtml =
-    "<html><head><title>Acme Co</title></head><body>" +
-    '<nav><a href="/about">About us</a></nav>' +
-    "<p>" +
-    "Acme builds widgets for industrial clients. ".repeat(40) +
-    "</p>" +
-    "</body></html>";
-  const aboutBody =
-    "<html><body><h1>About Acme</h1>" +
-    "<p>" +
-    "We are a family owned machine shop since 1985. ".repeat(20) +
-    "</p>" +
-    "</body></html>";
+  const homeHtml = homePageWithAboutLink();
+  const aboutBody = aboutPageBody();
 
   let crawlCalls = 0;
   let directCalls = 0;
@@ -149,6 +162,104 @@ test("aggregatePages: fetchPage Crawl4AI->direct fallback still works", async ()
       assert.ok(directCalls >= 1, "direct fetch fallback should run");
       assert.strictEqual(out.pagesScraped, 2, "home + the about page");
       assert.match(out.aggregatedHtml, /About Acme/);
+    },
+  );
+});
+
+// --- DIRECT fetcher retry/classification, exercised via the production path ---
+// These drive aggregatePages -> fetchPage, where Crawl4AI is reachable but
+// returns a non-renderable result so fetchPage falls back to fetchPageDirect.
+// That makes the direct fetcher's transient-retry behavior observable through
+// `directCalls`, which the prior attempt never covered.
+
+test("aggregatePages: DIRECT fetcher retries a transient 5xx then succeeds (>1 direct attempt)", async () => {
+  const homeHtml = homePageWithAboutLink();
+  const aboutBody = aboutPageBody();
+
+  let directCalls = 0;
+  await withFetch(
+    async (url) => {
+      if (String(url).includes("/crawl")) {
+        return jsonResponse(200, { results: [{ success: false }] });
+      }
+      directCalls++;
+      // 503, 503, then 200 -> direct fetcher must retry twice then recover.
+      if (directCalls < 3) return jsonResponse(503, "service unavailable");
+      return jsonResponse(200, aboutBody);
+    },
+    async () => {
+      const out = await aggregatePages({ homeHtml, domain: "acme.example" });
+      assert.ok(
+        directCalls > 1,
+        `direct fetcher must retry the 5xx, got ${directCalls} attempt(s)`,
+      );
+      assert.strictEqual(
+        directCalls,
+        3,
+        "two retries then success = 3 attempts",
+      );
+      assert.strictEqual(
+        out.pagesScraped,
+        2,
+        "home + the recovered about page",
+      );
+      assert.match(out.aggregatedHtml, /About Acme/);
+    },
+  );
+});
+
+test("aggregatePages: DIRECT fetcher treats a 404 as permanent (exactly 1 attempt, page dropped)", async () => {
+  const homeHtml = homePageWithAboutLink();
+
+  let directCalls = 0;
+  await withFetch(
+    async (url) => {
+      if (String(url).includes("/crawl")) {
+        return jsonResponse(200, { results: [{ success: false }] });
+      }
+      directCalls++;
+      return jsonResponse(404, "not found");
+    },
+    async () => {
+      const out = await aggregatePages({ homeHtml, domain: "acme.example" });
+      assert.strictEqual(
+        directCalls,
+        1,
+        "a 4xx is permanent - the direct fetcher must NOT retry it",
+      );
+      assert.strictEqual(
+        out.pagesScraped,
+        1,
+        "only home; the 404 page is dropped",
+      );
+    },
+  );
+});
+
+test("aggregatePages: DIRECT fetcher caps at 3 attempts on a persistent 5xx then gives up", async () => {
+  const homeHtml = homePageWithAboutLink();
+
+  let directCalls = 0;
+  await withFetch(
+    async (url) => {
+      if (String(url).includes("/crawl")) {
+        return jsonResponse(200, { results: [{ success: false }] });
+      }
+      directCalls++;
+      return jsonResponse(500, "boom");
+    },
+    async () => {
+      const out = await aggregatePages({ homeHtml, domain: "acme.example" });
+      assert.strictEqual(
+        directCalls,
+        3,
+        "direct fetcher caps at 3 attempts (2 retries) - no unbounded loop",
+      );
+      assert.strictEqual(
+        out.pagesScraped,
+        1,
+        "about page dropped after retries exhausted",
+      );
     },
   );
 });
